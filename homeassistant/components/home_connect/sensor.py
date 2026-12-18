@@ -722,8 +722,8 @@ class HomeConnectSensor(HomeConnectEntity, SensorEntity):
         """When entity is added to hass."""
         await super().async_added_to_hass()
         if self.entity_description.fetch_unit:
-            data = self.appliance.status[cast(StatusKey, self.bsh_key)]
-            if data.unit:
+            data = self.appliance.status.get(cast(StatusKey, self.bsh_key))
+            if data and data.unit:
                 self._attr_native_unit_of_measurement = UNIT_MAP.get(
                     data.unit, data.unit
                 )

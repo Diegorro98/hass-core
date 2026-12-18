@@ -53,7 +53,8 @@ class HomeConnectEntity(CoordinatorEntity[HomeConnectApplianceCoordinator]):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, appliance_ha_id)},
         )
-        self.update_native_value()
+        if self._has_key_data:
+            self.update_native_value()
 
     @abstractmethod
     def update_native_value(self) -> None:
@@ -62,16 +63,24 @@ class HomeConnectEntity(CoordinatorEntity[HomeConnectApplianceCoordinator]):
     @callback
     @override
     def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator.
-
-        If we receive an update from the coordinator,
-        the entity is available, unless derived classes use additional
-        logic to determine availability.
-        """
-        self._attr_available = True
-        self.update_native_value()
+        """Handle updated data from the coordinator."""
+        if self._has_key_data:
+            self._attr_available = True
+            self.update_native_value()
         self.async_write_ha_state()
         _LOGGER.debug("Updated %s", self)
+
+    @property
+    def _has_key_data(self) -> bool:
+        """Return whether the entity has data needed to update its state."""
+        key = self.bsh_key
+        if key in SettingKey:
+            return key in self.appliance.settings
+        if key in StatusKey:
+            return key in self.appliance.status
+        if key in OptionKey and not self._attr_available:
+            return EventKey(key) in self.appliance.events
+        return True
 
     @property
     def bsh_key(self) -> str:
@@ -92,6 +101,13 @@ class HomeConnectEntity(CoordinatorEntity[HomeConnectApplianceCoordinator]):
                 "SDK.Error.InvalidOptionState",
             ):
                 self._attr_available = False
+                key = self.bsh_key
+                if key in SettingKey:
+                    self.appliance.settings.pop(cast(SettingKey, key), None)
+                elif key in StatusKey:
+                    self.appliance.status.pop(cast(StatusKey, key), None)
+                elif key in OptionKey:
+                    self.appliance.events.pop(EventKey(key), None)
                 self.async_write_ha_state()
         return HomeAssistantError(
             translation_domain=DOMAIN,
@@ -111,7 +127,11 @@ class HomeConnectEntity(CoordinatorEntity[HomeConnectApplianceCoordinator]):
         as event updates should take precedence over the coordinator
         refresh.
         """
-        return self.appliance.info.connected and self._attr_available
+        return (
+            self.appliance.info.connected
+            and self._attr_available
+            and self._has_key_data
+        )
 
     @override
     async def async_update(self) -> None:

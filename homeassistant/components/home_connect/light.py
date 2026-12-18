@@ -339,7 +339,8 @@ class HomeConnectLight(HomeConnectEntity, LightEntity):
     @callback
     def _handle_dependent_setting_update(self) -> None:
         """Update light attributes without changing primary-key availability."""
-        self.update_native_value()
+        if self._has_key_data:
+            self.update_native_value()
         self.async_write_ha_state()
         _LOGGER.debug("Updated %s", self)
 
@@ -348,25 +349,30 @@ class HomeConnectLight(HomeConnectEntity, LightEntity):
         """Update the light's status."""
         self._attr_is_on = self.appliance.settings[SettingKey(self.bsh_key)].value
 
-        if self._brightness_key:
-            brightness = cast(
-                float, self.appliance.settings[self._brightness_key].value
-            )
+        if self._brightness_key and (
+            brightness_setting := self.appliance.settings.get(self._brightness_key)
+        ):
+            brightness = cast(float, brightness_setting.value)
             self._attr_brightness = color_util.value_to_brightness(
                 self._brightness_scale, brightness
             )
             _LOGGER.debug(
                 "Updated %s, new brightness: %s", self.entity_id, self._attr_brightness
             )
+        elif self._brightness_key:
+            self._attr_brightness = None
         if self._color_key and self._custom_color_key:
-            color = cast(str, self.appliance.settings[self._color_key].value)
-            if color != self._enable_custom_color_value_key:
+            color_setting = self.appliance.settings.get(self._color_key)
+            custom_color_setting = self.appliance.settings.get(self._custom_color_key)
+            color = cast(str | None, color_setting.value) if color_setting else None
+            if (
+                color != self._enable_custom_color_value_key
+                or custom_color_setting is None
+            ):
                 self._attr_rgb_color = None
                 self._attr_hs_color = None
             else:
-                custom_color = cast(
-                    str, self.appliance.settings[self._custom_color_key].value
-                )
+                custom_color = cast(str, custom_color_setting.value)
                 color_value = custom_color[1:]
                 rgb = color_util.rgb_hex_to_rgb_list(color_value)
                 self._attr_rgb_color = (rgb[0], rgb[1], rgb[2])

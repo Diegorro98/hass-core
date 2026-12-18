@@ -7,6 +7,8 @@ from aiohomeconnect.model import (
     ApplianceType,
     ArrayOfEvents,
     ArrayOfPrograms,
+    ArrayOfSettings,
+    ArrayOfStatus,
     Event,
     EventKey,
     EventMessage,
@@ -803,6 +805,206 @@ async def test_entity_async_update_unsupported_setting_availability(
     )
 
     assert hass.states.is_state(entity_id, STATE_OFF)
+
+
+@pytest.mark.parametrize("platforms", [[Platform.SWITCH, Platform.BINARY_SENSOR]])
+@pytest.mark.parametrize("appliance", [ApplianceType.WASHER], indirect=True)
+@pytest.mark.parametrize(
+    (
+        "entity_id",
+        "other_entity_id",
+        "single_method",
+        "bulk_method",
+        "error_key",
+        "event_type",
+        "event_key",
+        "event_value",
+        "recovered_state",
+    ),
+    [
+        pytest.param(
+            "switch.washer_power",
+            "binary_sensor.washer_remote_control",
+            "get_setting",
+            "get_settings",
+            "SDK.Error.UnsupportedSetting",
+            EventType.NOTIFY,
+            EventKey.BSH_COMMON_SETTING_POWER_STATE,
+            "BSH.Common.EnumType.PowerState.Off",
+            STATE_OFF,
+            id="setting",
+        ),
+        pytest.param(
+            "binary_sensor.washer_remote_control",
+            "switch.washer_power",
+            "get_status_value",
+            "get_status",
+            "SDK.Error.UnsupportedStatus",
+            EventType.STATUS,
+            EventKey.BSH_COMMON_STATUS_REMOTE_CONTROL_ACTIVE,
+            False,
+            STATE_OFF,
+            id="status",
+        ),
+    ],
+)
+async def test_failed_refresh_does_not_restore_unsupported_entity(
+    hass: HomeAssistant,
+    client: MagicMock,
+    integration_setup: Callable[[MagicMock], Awaitable[bool]],
+    appliance: HomeAppliance,
+    entity_id: str,
+    other_entity_id: str,
+    single_method: str,
+    bulk_method: str,
+    error_key: str,
+    event_type: EventType,
+    event_key: EventKey,
+    event_value: str | bool,
+    recovered_state: str,
+) -> None:
+    """A failed bulk fetch must not restore an entity's stale value."""
+    assert await integration_setup(client)
+    await async_setup_component(hass, HA_DOMAIN, {})
+    assert hass.states.is_state(entity_id, STATE_ON)
+
+    setattr(client, single_method, AsyncMock(side_effect=ConflictError(error_key)))
+    await hass.services.async_call(
+        HA_DOMAIN,
+        HomeAssistantService.UPDATE_ENTITY,
+        {TargetKey.ENTITY_ID: entity_id},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_UNAVAILABLE)
+
+    bulk_fetch = AsyncMock(side_effect=HomeConnectError())
+    setattr(client, bulk_method, bulk_fetch)
+    await client.add_events(
+        [EventMessage(appliance.ha_id, EventType.CONNECTED, ArrayOfEvents([]))]
+    )
+    await hass.async_block_till_done()
+
+    bulk_fetch.assert_awaited_once()
+    assert hass.states.is_state(entity_id, STATE_UNAVAILABLE)
+    assert not hass.states.is_state(other_entity_id, STATE_UNAVAILABLE)
+
+    await client.add_events(
+        [
+            EventMessage(
+                appliance.ha_id,
+                event_type,
+                ArrayOfEvents(
+                    [Event(event_key, event_key.value, 0, "", "", event_value)]
+                ),
+            )
+        ]
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, recovered_state)
+
+
+@pytest.mark.parametrize("platforms", [[Platform.SWITCH, Platform.BINARY_SENSOR]])
+@pytest.mark.parametrize("appliance", [ApplianceType.WASHER], indirect=True)
+@pytest.mark.parametrize(
+    ("entity_id", "bulk_method", "empty_response"),
+    [
+        pytest.param(
+            "switch.washer_power", "get_settings", ArrayOfSettings([]), id="setting"
+        ),
+        pytest.param(
+            "binary_sensor.washer_remote_control",
+            "get_status",
+            ArrayOfStatus([]),
+            id="status",
+        ),
+    ],
+)
+async def test_entity_recovers_when_missing_key_is_fetched(
+    hass: HomeAssistant,
+    client: MagicMock,
+    integration_setup: Callable[[MagicMock], Awaitable[bool]],
+    appliance: HomeAppliance,
+    entity_id: str,
+    bulk_method: str,
+    empty_response: ArrayOfSettings | ArrayOfStatus,
+) -> None:
+    """A missing key makes an entity unavailable until the key is fetched again."""
+    assert await integration_setup(client)
+    assert hass.states.is_state(entity_id, STATE_ON)
+    original_fetch = getattr(client, bulk_method)
+    setattr(client, bulk_method, AsyncMock(return_value=empty_response))
+    connected = EventMessage(appliance.ha_id, EventType.CONNECTED, ArrayOfEvents([]))
+
+    await client.add_events([connected])
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_UNAVAILABLE)
+
+    setattr(client, bulk_method, original_fetch)
+    await client.add_events([connected])
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_ON)
+
+
+@pytest.mark.parametrize("appliance", [ApplianceType.WASHER], indirect=True)
+async def test_unsupported_option_recovers_only_after_its_value_arrives(
+    hass: HomeAssistant,
+    client: MagicMock,
+    integration_setup: Callable[[MagicMock], Awaitable[bool]],
+    appliance: HomeAppliance,
+) -> None:
+    """A general refresh must not restore an unsupported option's cached value."""
+    entity_id = "switch.washer_i_dos_1_active"
+    option_key = OptionKey.LAUNDRY_CARE_WASHER_I_DOS_1_ACTIVE
+    event_key = EventKey(option_key)
+    client.get_available_program = AsyncMock(
+        return_value=ProgramDefinition(
+            ProgramKey.UNKNOWN, options=[ProgramDefinitionOption(option_key, "Boolean")]
+        )
+    )
+    assert await integration_setup(client)
+    await async_setup_component(hass, HA_DOMAIN, {})
+    await client.add_events(
+        [
+            EventMessage(
+                appliance.ha_id,
+                EventType.NOTIFY,
+                ArrayOfEvents([Event(event_key, event_key.value, 0, "", "", False)]),
+            )
+        ]
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_OFF)
+
+    client.get_active_program_option = AsyncMock(
+        side_effect=ConflictError("SDK.Error.UnsupportedOption")
+    )
+    await hass.services.async_call(
+        HA_DOMAIN,
+        HomeAssistantService.UPDATE_ENTITY,
+        {TargetKey.ENTITY_ID: entity_id},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_UNAVAILABLE)
+
+    await client.add_events(
+        [EventMessage(appliance.ha_id, EventType.CONNECTED, ArrayOfEvents([]))]
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_UNAVAILABLE)
+
+    await client.add_events(
+        [
+            EventMessage(
+                appliance.ha_id,
+                EventType.NOTIFY,
+                ArrayOfEvents([Event(event_key, event_key.value, 0, "", "", True)]),
+            )
+        ]
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_ON)
 
 
 @pytest.mark.parametrize(

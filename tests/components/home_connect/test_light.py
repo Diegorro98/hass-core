@@ -518,6 +518,60 @@ async def test_light_secondary_setting_does_not_restore_primary_availability(
     assert hass.states.is_state(entity_id, STATE_ON)
 
 
+@pytest.mark.parametrize("appliance", [ApplianceType.HOOD], indirect=True)
+async def test_light_recovers_with_missing_secondary_setting(
+    hass: HomeAssistant,
+    client: MagicMock,
+    integration_setup: Callable[[MagicMock], Awaitable[bool]],
+    appliance: HomeAppliance,
+) -> None:
+    """A light can recover its primary state before its brightness is refreshed."""
+    entity_id = "light.hood_functional_light"
+    primary_key = SettingKey.COOKING_COMMON_LIGHTING
+    brightness_key = EventKey(SettingKey.COOKING_COMMON_LIGHTING_BRIGHTNESS)
+    assert await integration_setup(client)
+
+    client.get_settings = AsyncMock(side_effect=HomeConnectError())
+    await client.add_events(
+        [EventMessage(appliance.ha_id, EventType.CONNECTED, ArrayOfEvents([]))]
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_UNAVAILABLE)
+
+    event_key = EventKey(primary_key)
+    await client.add_events(
+        [
+            EventMessage(
+                appliance.ha_id,
+                EventType.NOTIFY,
+                ArrayOfEvents([Event(event_key, event_key.value, 0, "", "", True)]),
+            )
+        ]
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state
+    assert state.state == STATE_ON
+    assert state.attributes[LightEntityStateAttribute.BRIGHTNESS] is None
+
+    await client.add_events(
+        [
+            EventMessage(
+                appliance.ha_id,
+                EventType.NOTIFY,
+                ArrayOfEvents(
+                    [Event(brightness_key, brightness_key.value, 0, "", "", 50)]
+                ),
+            )
+        ]
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state
+    assert state.state == STATE_ON
+    assert state.attributes[LightEntityStateAttribute.BRIGHTNESS] is not None
+
+
 @pytest.mark.parametrize(
     (
         "entity_id",

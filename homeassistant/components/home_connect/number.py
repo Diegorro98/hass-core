@@ -238,8 +238,8 @@ class HomeConnectNumberEntity(HomeConnectEntity, NumberEntity):
     async def async_added_to_hass(self) -> None:
         """When entity is added to hass."""
         await super().async_added_to_hass()
-        data = self.appliance.settings[cast(SettingKey, self.bsh_key)]
-        self.set_constraints(data)
+        if data := self.appliance.settings.get(cast(SettingKey, self.bsh_key)):
+            self.set_constraints(data)
         if (
             not hasattr(self, "_attr_native_unit_of_measurement")
             or not hasattr(self, "_attr_native_min_value")

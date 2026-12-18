@@ -93,7 +93,9 @@ class HomeConnectApplianceData:
         self.options.update(other.options)
         self.programs.clear()
         self.programs.extend(other.programs)
+        self.settings.clear()
         self.settings.update(other.settings)
+        self.status.clear()
         self.status.update(other.status)
 
     @classmethod
